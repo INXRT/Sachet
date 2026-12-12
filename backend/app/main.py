@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from backend.app.api.routes_audit import router as audit_router
 from backend.app.api.routes_cards import router as cards_router
@@ -17,19 +19,34 @@ from backend.app.db.database import init_db
 
 
 _initialized = False
+_init_error: str | None = None
 
 
-def ensure_initialized() -> None:
+def _sanitize_error(exc: Exception) -> str:
+    msg = f"{type(exc).__name__}: {exc}"
+    return re.sub(r"://[^@\s]+@", "://***@", msg)[:320]
+
+
+def ensure_initialized(raise_on_error: bool = False) -> str | None:
     """Guarantee tables and 30-day rolling seed exist even in cold serverless workers."""
-    global _initialized
-    if not _initialized:
+    global _initialized, _init_error
+    if _initialized:
+        return None
+    try:
         init_db()
         _initialized = True
+        _init_error = None
+        return None
+    except Exception as exc:
+        _init_error = _sanitize_error(exc)
+        if raise_on_error:
+            raise
+        return _init_error
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    ensure_initialized()
+    ensure_initialized(raise_on_error=False)
     yield
 
 
@@ -50,15 +67,20 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
-    async def _ensure_db_middleware(request, call_next):
-        ensure_initialized()
+    async def _ensure_db_middleware(request: Request, call_next):
+        err = ensure_initialized(raise_on_error=False)
+        if err and request.url.path != "/api/py/health":
+            return JSONResponse(
+                status_code=503,
+                content={"detail": f"Database init error ({err})"},
+            )
         return await call_next(request)
 
     @app.get("/api/py/health")
     def health_check() -> dict[str, Any]:
         settings = get_settings()
         return {
-            "status": "ok",
+            "status": "ok" if _init_error is None else "degraded",
             "service": "project-sachet",
             "llm_backend": settings.active_llm_backend,
             "sandbox_backend": settings.active_sandbox_backend,
@@ -67,6 +89,9 @@ def create_app() -> FastAPI:
                 if settings.is_ephemeral_vercel_sqlite
                 else ("postgresql" if "postgresql" in settings.resolved_database_url else "sqlite_local")
             ),
+            "database_source": settings.database_url_source,
+            "database_ok": _init_error is None,
+            "database_error": _init_error,
             "ephemeral_db_warning": settings.is_ephemeral_vercel_sqlite,
             "nominal_margin_pct": round(settings.nominal_safety_margin_pct * 100, 1),
             "degraded_margin_pct": round(settings.degraded_safety_margin_pct * 100, 1),

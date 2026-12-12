@@ -147,6 +147,26 @@ class Settings(BaseSettings):
         return bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
 
     @property
+    def database_url_source(self) -> str:
+        if self.database_url.strip():
+            return "DATABASE_URL"
+        for key in _POSTGRES_ENV_PRIORITY:
+            if os.environ.get(key, "").strip():
+                return key
+        for suffix in (
+            "_POSTGRES_URL",
+            "_POSTGRES_PRISMA_URL",
+            "_POSTGRES_URL_NON_POOLING",
+            "_DATABASE_URL",
+        ):
+            for key in sorted(os.environ):
+                if key.endswith(suffix):
+                    val = os.environ.get(key, "").strip()
+                    if val.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+                        return key
+        return "fallback_sqlite"
+
+    @property
     def raw_database_url(self) -> str:
         return resolve_raw_database_url(self.database_url)
 
