@@ -6,7 +6,7 @@
   <img alt="Project Sachet" src="public/sachet-logo-dark.png" width="72" />
 </picture>
 
-# Project Sachet
+# Sachet
 
 **Aviation & Railway Safety Co-Pilot — 4-Stage Telemetry Compaction, 30-Day Episodic Memory, Deterministic Physics Sandbox, and Audited Human Safety Gate**
 
