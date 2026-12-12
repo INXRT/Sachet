@@ -125,3 +125,37 @@ def test_local_and_restricted_sandboxes_produce_identical_proof() -> None:
     assert local_res.safety_margin_pct == 35.0
     assert local_res.checks == restricted_res.checks
     assert local_res.breached_checks == restricted_res.breached_checks
+
+
+def test_vercel_supabase_database_url_resolution(monkeypatch) -> None:
+    from backend.app.config import Settings, normalize_database_url
+
+    # Vercel + Supabase integration often sets POSTGRES_URL with ?supa=... / ?pgbouncer=true
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv(
+        "POSTGRES_URL",
+        "postgres://postgres.abc:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=require&supa=base-pooler.x&pgbouncer=true",
+    )
+
+    s = Settings(database_url="")
+    assert s.is_ephemeral_vercel_sqlite is False
+    assert (
+        s.resolved_database_url
+        == "postgresql+psycopg://postgres.abc:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=require"
+    )
+
+    # Custom integration prefix (e.g. STORAGE_POSTGRES_URL)
+    monkeypatch.delenv("POSTGRES_URL", raising=False)
+    monkeypatch.setenv(
+        "STORAGE_POSTGRES_URL",
+        "postgresql://user:pass@aws-0-us-east-1.pooler.supabase.com:6543/postgres",
+    )
+    s2 = Settings(database_url="")
+    assert s2.is_ephemeral_vercel_sqlite is False
+    assert s2.resolved_database_url.endswith("sslmode=require")
+
+    # Empty on Vercel still detects ephemeral sqlite fallback cleanly
+    url, ephemeral = normalize_database_url("", True)
+    assert url == "sqlite:////tmp/sachet.db"
+    assert ephemeral is True

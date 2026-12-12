@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,9 +14,57 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 DATASETS_DIR = ROOT_DIR / "datasets"
 INTAKE_DIR = ROOT_DIR / "intake"
 
+_NON_LIBPQ_QUERY_PARAMS = {
+    "pgbouncer",
+    "supa",
+    "connection_limit",
+    "pool_timeout",
+    "schema",
+}
+
+_POSTGRES_ENV_PRIORITY = (
+    "DATABASE_URL",
+    "POSTGRES_URL",
+    "POSTGRES_PRISMA_URL",
+    "POSTGRES_URL_NON_POOLING",
+    "SUPABASE_DB_URL",
+    "SUPABASE_POSTGRES_URL",
+    "NEON_DATABASE_URL",
+)
+
+
+def resolve_raw_database_url(explicit_url: str | None = None) -> str:
+    """Resolve Postgres connection URL across standard and Vercel Supabase/Neon env vars."""
+    if explicit_url and explicit_url.strip():
+        return explicit_url.strip()
+
+    for key in _POSTGRES_ENV_PRIORITY:
+        val = os.environ.get(key, "").strip()
+        if val:
+            return val
+
+    # Support custom Vercel Marketplace integration prefixes (e.g. SACHET_POSTGRES_URL)
+    for suffix in (
+        "_POSTGRES_URL",
+        "_POSTGRES_PRISMA_URL",
+        "_POSTGRES_URL_NON_POOLING",
+        "_DATABASE_URL",
+    ):
+        for key in sorted(os.environ):
+            if key.endswith(suffix):
+                val = os.environ.get(key, "").strip()
+                if val.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+                    return val
+
+    return ""
+
 
 def normalize_database_url(raw_url: str | None, is_vercel: bool) -> tuple[str, bool]:
     """Normalize DB connection URLs for SQLAlchemy 2.x + psycopg3 or local SQLite.
+
+    Strips Supabase/Prisma/PgBouncer non-libpq query parameters (e.g. `supa`,
+    `pgbouncer`) that cause psycopg3 connection errors, while preserving
+    `sslmode` (defaulting to `require` on hosted Supabase/Neon endpoints).
 
     Returns (normalized_url, is_ephemeral_sqlite).
     """
@@ -30,6 +79,24 @@ def normalize_database_url(raw_url: str | None, is_vercel: bool) -> tuple[str, b
         url = "postgresql+psycopg://" + url[len("postgres://") :]
     elif url.startswith("postgresql://"):
         url = "postgresql+psycopg://" + url[len("postgresql://") :]
+
+    if url.startswith("postgresql+psycopg://"):
+        parts = urlsplit(url)
+        filtered_params = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() not in _NON_LIBPQ_QUERY_PARAMS
+        ]
+        param_keys = {k.lower() for k, _ in filtered_params}
+        host = (parts.hostname or "").lower()
+        if "sslmode" not in param_keys and (
+            "supabase." in host or "neon.tech" in host or is_vercel
+        ):
+            filtered_params.append(("sslmode", "require"))
+
+        clean_query = urlencode(filtered_params)
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, clean_query, parts.fragment))
+
     return url, False
 
 
@@ -80,13 +147,17 @@ class Settings(BaseSettings):
         return bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
 
     @property
+    def raw_database_url(self) -> str:
+        return resolve_raw_database_url(self.database_url)
+
+    @property
     def resolved_database_url(self) -> str:
-        url, _ = normalize_database_url(self.database_url, self.is_vercel)
+        url, _ = normalize_database_url(self.raw_database_url, self.is_vercel)
         return url
 
     @property
     def is_ephemeral_vercel_sqlite(self) -> bool:
-        _, ephemeral = normalize_database_url(self.database_url, self.is_vercel)
+        _, ephemeral = normalize_database_url(self.raw_database_url, self.is_vercel)
         return ephemeral
 
     @property

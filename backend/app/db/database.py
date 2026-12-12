@@ -35,6 +35,8 @@ def _build_engine():
         return engine
 
     kwargs["pool_pre_ping"] = True
+    # Disable psycopg3 automatic prepared statements so PgBouncer / Supabase Transaction Pooler works safely.
+    kwargs["connect_args"] = {"prepare_threshold": None}
     if settings.is_vercel:
         # Serverless workers open short-lived connections; NullPool prevents pool exhaustion.
         kwargs["poolclass"] = NullPool
