@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.db
+*.db-shm
+*.db-wal
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+
+# Env & local artifacts
+.env
+.env.local
+.vercel
+intake/*.csv
+!intake/.gitkeep
